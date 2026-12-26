@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>SmartLock BLE — Доступ</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      padding: 28px 22px;
+      border-radius: 20px;
+      box-shadow: 0 20px 35px rgba(0, 0, 0, 0.4);
+      width: 100%;
+      max-width: 380px;
+    }
+    .badge {
+      display: inline-block;
+      background: rgba(59, 130, 246, 0.15);
+      color: #60a5fa;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    h2 { margin: 0 0 6px 0; font-size: 22px; font-weight: 700; }
+    p.sub { margin: 0 0 22px 0; font-size: 13px; color: #94a3b8; }
+    button {
+      width: 100%;
+      padding: 15px;
+      border: none;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 16px;
+      cursor: pointer;
+      transition: transform 0.1s, opacity 0.2s;
+    }
+    button:active { transform: scale(0.98); }
+    .btn-blue { background: #3b82f6; color: #fff; }
+    .btn-green { background: #10b981; color: #fff; margin-top: 14px; }
+    .btn-green:disabled { background: #334155; color: #64748b; cursor: not-allowed; }
+    input {
+      width: 100%;
+      padding: 16px;
+      font-size: 28px;
+      font-weight: 700;
+      text-align: center;
+      letter-spacing: 8px;
+      background: #0f172a;
+      color: #fff;
+      border: 2px solid #334155;
+      border-radius: 12px;
+      margin-top: 20px;
+      outline: none;
+    }
+    input:focus { border-color: #3b82f6; }
+    #status {
+      margin-top: 18px;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      background: #0f172a;
+      border: 1px solid #334155;
+      padding: 12px 14px;
+      border-radius: 12px;
+      min-height: 54px;
+    }
+    .ok { color: #34d399 !important; border-color: #065f46 !important; }
+    .err { color: #f87171 !important; border-color: #7f1d1d !important; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <span class="badge">STM32WB55 • Offline BLE</span>
+  <h2>Умный замок</h2>
+  <p class="sub">Автономное открытие по одноразовому TOTP-коду</p>
+
+  <button class="btn-blue" id="btnConnect" onclick="connectBLE()">1. Подключиться к замку</button>
+
+  <input type="text" id="totp" maxlength="6" placeholder="000000" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code">
+  <button class="btn-green" id="btnSend" onclick="sendTOTP()" disabled>2. Открыть замок</button>
+
+  <div id="status">Статус: ожидание подключения Bluetooth</div>
+</div>
+
+<script>
+  const SERVICE_UUID = '0000fe40-cc7a-482a-984a-7f2ed5b3e58f';
+  const WRITE_UUID   = '0000fe41-8e22-4541-9d4c-21edae82ed19';
+  let writeChar = null;
+  let bleDevice = null;
+
+  function setStatus(msg, type = '') {
+    const el = document.getElementById('status');
+    el.textContent = msg;
+    el.className = type;
+  }
+
+  async function connectBLE() {
+    try {
+      if (!navigator.bluetooth) {
+        return setStatus('Браузер не поддерживает Web Bluetooth. Откройте в Chrome (Android) или Bluefy (iOS).', 'err');
+      }
+      setStatus('Поиск контроллера STM32WB55...');
+      bleDevice = await navigator.bluetooth.requestDevice({
+        filters: [
+          { namePrefix: 'P2P' },
+          { namePrefix: 'STM' }
+        ],
+        optionalServices: [SERVICE_UUID]
+      });
+
+      bleDevice.addEventListener('gattserverdisconnected', () => {
+        writeChar = null;
+        document.getElementById('btnSend').disabled = true;
+        document.getElementById('btnConnect').textContent = '1. Подключиться заново';
+        setStatus('Соединение разорвано. Нажмите «Подключиться».', 'err');
+      });
+
+      setStatus('Подключение к ' + bleDevice.name + '...');
+      const server = await bleDevice.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      writeChar = await service.getCharacteristic(WRITE_UUID);
+
+      document.getElementById('btnSend').disabled = false;
+      document.getElementById('btnConnect').textContent = 'Подключено: ' + bleDevice.name;
+      setStatus('Готово! Введите 6-значный код из Google Authenticator.', 'ok');
+      document.getElementById('totp').focus();
+    } catch (err) {
+      setStatus('Ошибка: ' + err.message, 'err');
+    }
+  }
+
+  async function sendTOTP() {
+    if (!writeChar) return setStatus('Сначала подключитесь к замку!', 'err');
+    const code = document.getElementById('totp').value.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) {
+      return setStatus('Введите ровно 6 цифр из приложения.', 'err');
+    }
+    try {
+      const data = new TextEncoder().encode(code);
+      if (writeChar.writeValue) {
+        await writeChar.writeValue(data);
+      } else {
+        await writeChar.writeValueWithoutResponse(data);
+      }
+      setStatus('Код ' + code + ' отправлен! Замок открывается на 2 сек.', 'ok');
+      document.getElementById('totp').value = '';
+    } catch (err) {
+      setStatus('Ошибка отправки: ' + err.message, 'err');
+    }
+  }
+
+  /* Автоотправка, как только введены все 6 цифр */
+  document.getElementById('totp').addEventListener('input', (e) => {
+    e.target.value = e.target.value.replace(/\D/g, '');
+    if (e.target.value.length === 6 && writeChar) {
+      sendTOTP();
+    }
+  });
+</script>
+</body>
+</html>
